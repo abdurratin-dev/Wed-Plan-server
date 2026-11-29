@@ -18,24 +18,15 @@ const app = express();
 
 app.post(
   "/api/webhooks/stripe",
+  // Stripe signs the exact bytes it sends, so keep the body as a raw Buffer.
+  express.raw({ type: "*/*" }),
   async (req, res) => {
     const signature = req.headers["stripe-signature"];
+    const rawBody = req.body;
 
-    let rawBody;
-
-    try {
-      if (Buffer.isBuffer(req.body)) {
-        rawBody = req.body;
-      } else {
-        const chunks = [];
-        for await (const chunk of req) {
-          chunks.push(chunk);
-        }
-        rawBody = Buffer.concat(chunks).toString("utf8");
-      }
-    } catch (err) {
-      console.error("Failed to get raw body:", err);
-      return res.status(400).send("Failed to read request body");
+    if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+      console.error("Stripe webhook: raw body missing");
+      return res.status(400).send("Missing raw request body");
     }
 
     // step-2: Verify the signature so only genuine Stripe events are accepted.
@@ -47,7 +38,14 @@ app.post(
         process.env.STRIPE_WEBHOOK_SECRET,
       );
     } catch (e) {
-      console.log("Stripe webhook verification failed:", e.message);
+      console.log(
+        "Stripe webhook verification failed:",
+        e.message,
+        "| secret prefix:",
+        process.env.STRIPE_WEBHOOK_SECRET?.slice(0, 10),
+        "| body bytes:",
+        rawBody.length,
+      );
       return res.status(400).send(`Webhook Error: ${e.message}`);
     }
 
@@ -84,11 +82,6 @@ app.post(
       }
     }
 
-    console.log("Webhook API Triggered");
-
-    console.log("Signature:", !!signature);
-
-    console.log("Raw Body:", Buffer.isBuffer(req.body));
     // step-4: Acknowledge receipt. Without a response Stripe times out and retries.
     res.json({ received: true });
   },
